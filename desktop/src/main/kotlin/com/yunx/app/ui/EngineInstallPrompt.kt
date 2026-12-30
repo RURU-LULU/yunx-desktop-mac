@@ -65,6 +65,8 @@ object EngineInstallPrompt {
      * @return 是否真的弹出了提示
      */
     fun ask(reason: Reason): Boolean {
+        // [macOS 移植] 应用内下载的是 Windows 版 FFmpeg，其他平台不提示（走内置播放器 / 纯 Java 合轨）
+        if (!FfplayManager.isWindows()) return false
         if (FfplayManager.currentPath() != null) return false
         val repo = SettingsRepository()
         if (repo.ffmpegEngineAsked) return false

@@ -167,7 +167,7 @@ fun SupportScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "微信扫码捐赠",
+                            text = "赞赏原作者",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium
                         )
@@ -230,7 +230,7 @@ fun SupportScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "点击赞赏码可放大查看，微信扫码赞赏",
+                        text = "以上是原作者的赞赏码，款项归原作者，与 Mac 移植者无关。点击可放大，用微信扫码",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center

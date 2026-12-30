@@ -242,6 +242,11 @@ object AppContext {
      * 便携版启动器会把工作目录设为程序根目录（开发运行时为工程目录）。
      */
     private fun resolveAppRoot(): File {
+        // [macOS 移植] 不能往 .app 包里写数据（会破坏签名、更新时被整包覆盖），
+        // 「应用所在目录」预设改指向系统约定的应用数据目录
+        if (com.yunx.app.util.Platform.isMac) {
+            return File(System.getProperty("user.home"), "Library/Application Support/YunX-Desktop")
+        }
         System.getProperty("jpackage.app-path")?.let { p ->
             File(p).parentFile?.takeIf { it.isDirectory }?.let { return it }
         }

@@ -1,9 +1,6 @@
 pluginManagement {
     repositories {
-        // 国内镜像优先（本机无法直连 dl.google.com）
-        maven("https://maven.aliyun.com/repository/gradle-plugin")
-        maven("https://maven.aliyun.com/repository/google")
-        maven("https://maven.aliyun.com/repository/central")
+        // [macOS 移植] 改为只用官方仓库（日本直连没问题，也少一层第三方镜像）
         gradlePluginPortal()
         mavenCentral()
         google()
@@ -12,8 +9,6 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
-        maven("https://maven.aliyun.com/repository/google")
-        maven("https://maven.aliyun.com/repository/central")
         mavenCentral()
         google()
     }

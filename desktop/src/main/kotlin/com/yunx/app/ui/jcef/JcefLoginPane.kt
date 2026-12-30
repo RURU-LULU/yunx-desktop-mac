@@ -488,7 +488,9 @@ fun AutoImportCookieButton(
             results = found
             scanning = false
             if (found.isEmpty()) {
-                errorMsg = "未在本机浏览器中找到该平台的登录 Cookie。\n" +
+                errorMsg = if (com.yunx.app.util.Platform.isMac) {
+                    "Mac 版暂不支持从本机浏览器自动导入 Cookie，请直接在上方网页登录，或使用「手动粘贴」。"
+                } else "未在本机浏览器中找到该平台的登录 Cookie。\n" +
                     "提示：需先在浏览器中登录过对应网盘；Chrome/Edge 较新版本因安全限制可能无法读取，可尝试 Firefox 或 360 浏览器。"
             }
         }

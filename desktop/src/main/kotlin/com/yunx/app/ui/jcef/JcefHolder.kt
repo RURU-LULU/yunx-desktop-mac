@@ -5,7 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.yunx.app.AppContext
 import com.yunx.app.util.Log
+import com.yunx.app.util.Platform
 import me.friwi.jcefmaven.CefAppBuilder
+import me.friwi.jcefmaven.MavenCefAppHandlerAdapter
 import org.cef.CefApp
 import org.cef.CefSettings
 import java.io.File
@@ -45,6 +47,13 @@ object JcefHolder {
     var browserReady by mutableStateOf(false)
         private set
 
+    /** 退出流程已由本应用发起：此时收到 CEF 的 TERMINATED 不再重复 exit（在退出钩子里 exit 会死锁） */
+    @Volatile
+    private var disposing = false
+
+    /** [macOS 移植] CEF 真正关闭完成的信号：dispose() 只是发起，实际收尾在 AppKit 主线程异步进行 */
+    private val macTerminated = java.util.concurrent.CountDownLatch(1)
+
     private val lock = Any()
     private var initThread: Thread? = null
 
@@ -72,6 +81,19 @@ object JcefHolder {
                     // ensureInstalled 返回 false，仍由 jcefmaven 从 classpath 的原生 jar 安装。
                     if (JcefNativesInstaller.ensureInstalled(installDir)) {
                         builder.setSkipInstallation(true)
+                    }
+                    if (Platform.isMac) {
+                        // [macOS 移植] ⌘Q / 程序坞「退出」会被 CEF 接管：它先关闭自己，再等应用收尾。
+                        // 不处理 TERMINATED 的话窗口没了、进程却一直挂在后台。
+                        builder.setAppHandler(object : MavenCefAppHandlerAdapter() {
+                            override fun stateHasChanged(state: CefApp.CefAppState) {
+                                if (state == CefApp.CefAppState.TERMINATED) macTerminated.countDown()
+                                if (state == CefApp.CefAppState.TERMINATED && !disposing) {
+                                    disposing = true
+                                    Thread({ kotlin.system.exitProcess(0) }, "yunx-cef-exit").start()
+                                }
+                            }
+                        })
                     }
                     val settings = builder.getCefSettings()
                     // 发布包只随带 locales/zh-CN.pak（见 tools/JcefNativesPacker.kt），
@@ -145,13 +167,27 @@ object JcefHolder {
 
     /** 进程退出前释放（尽力而为；进程即将结束，失败无碍） */
     fun disposeQuietly() {
+        disposing = true
         runCatching { cefApp?.dispose() }.onFailure {
             Log.w(TAG, "CefApp dispose failed: ${it.message}")
+        }
+        if (Platform.isMac && cefApp != null) {
+            // 等收尾完成再让进程结束，否则 CEF 会在半途被带走、系统弹出崩溃报告
+            runCatching { macTerminated.await(3, java.util.concurrent.TimeUnit.SECONDS) }
         }
         cefApp = null
         // 正常释放：清掉运行标记，避免下次启动被误判为异常退出
         runCatching { runningMarker().delete() }
     }
+
+    /** 限时退出时补清运行标记，避免下次启动被误判为崩溃而清空网页登录态 */
+    fun clearRunningMarker() {
+        runCatching { runningMarker().delete() }
+    }
+
+    /** 内嵌浏览器是否还没解包过（首次运行要解出两百多 MB，界面需要提示等待） */
+    fun needsFirstRunExtraction(): Boolean =
+        !File(AppContext.cacheDir, "jcef-bundle/install.lock").isFile
 
     /** 运行中标记：CEF 初始化成功后写入，正常退出时删除；启动时若仍存在，说明上次没有正常释放 */
     private fun runningMarker(): File = File(AppContext.cacheDir, ".yunx-jcef-running")

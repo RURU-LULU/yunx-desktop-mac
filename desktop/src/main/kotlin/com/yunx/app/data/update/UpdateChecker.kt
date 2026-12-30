@@ -57,6 +57,8 @@ object UpdateChecker {
          * （老用户、过旧版本都不拦，避免把人锁死在没法升级的版本上）。
          */
         fun isMandatoryFor(currentVersion: String): Boolean {
+            // [macOS 移植] 官方只发 Windows 安装包：Mac 上强制更新等于把人锁死，一律不强制
+            if (com.yunx.app.util.Platform.isMac) return false
             if (!mandatory) return false
             val min = minMandatoryVersion?.trim()?.takeIf { it.isNotEmpty() } ?: return false
             return compareVersions(currentVersion, min) >= 0 &&

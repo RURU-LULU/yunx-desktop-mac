@@ -59,8 +59,6 @@ import com.yunx.app.ui.SnackbarController
 import com.yunx.app.data.update.UpdateChecker
 import com.yunx.app.util.DesktopActions
 
-/** QQ 交流群群号（关于页入口；桌面端无 mqqapi scheme 保证，点击复制群号供用户在 QQ 中搜索） */
-private const val QQ_GROUP = "635207650"
 
 /**
  * 关于云析页：应用介绍、支持平台、功能特性、技术栈与免责声明。
@@ -111,8 +109,9 @@ fun AboutScreen(
                 description = "云析（YunX）是一款网盘分享链接 + 视频链接解析与高速下载工具。" +
                     "粘贴分享链接或视频短链，登录账号后即可浏览内容、在线预览并直接高速下载；" +
                     "也支持磁力 / BT 种子 / ed2k 等 P2P 链接下载。\n" +
-                    "Windows 桌面端：YunX-Desktop 基于 Compose Multiplatform 构建，" +
-                    "在安卓版能力之上补齐桌面交互（右键菜单、文件夹整夹下载、可拖动窗口）。"
+                    "本应用是 ${com.yunx.app.util.MacPortInfo.PORTER} 制作的非官方 Mac 移植版，" +
+                    "基于 tidain 的 Windows 桌面版 YunX-Desktop 修改，与原作者无隶属关系。\n" +
+                    "Mac 版的问题请反馈到下方 Mac 版仓库，不要去打扰原作者。"
             )
             
 
@@ -141,16 +140,31 @@ fun AboutScreen(
             PreviewOnboardingCard(onClick = onPreviewOnboarding)
 
             // ---------- 开源仓库 ----------
-            GitHubCard()
-            Spacer(modifier = Modifier.height(8.dp))
-            DesktopRepoCard()
+            RepoCard(
+                title = "Mac 版仓库 · ${com.yunx.app.util.MacPortInfo.PORTER} 移植",
+                repo = com.yunx.app.util.MacPortInfo.REPO,
+                url = com.yunx.app.util.MacPortInfo.REPO_URL,
+                icon = Icons.Outlined.DesktopWindows
+            )
 
-            Spacer(modifier = Modifier.height(8.dp))
-            QQGroupCard()
+            // ---------- 致谢（AGPL-3.0 要求保留的来源信息，请勿删除）----------
+            Text(
+                text = "致谢",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium
+            )
+            com.yunx.app.util.MacPortInfo.UPSTREAMS.forEach { upstream ->
+                RepoCard(
+                    title = "${upstream.author} · ${upstream.role}",
+                    repo = upstream.repo,
+                    url = upstream.url,
+                    icon = Icons.Outlined.Code
+                )
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "云析 v$versionName · Made with ❤ and deepseek",
+                text = "云析 v$versionName · 非官方 Mac 移植版",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.outline,
                 modifier = Modifier
@@ -537,12 +551,12 @@ private fun CardIcon(icon: ImageVector) {
     }
 }
 
-/** 安卓版仓库入口卡片 */
+/** 仓库入口卡片（Mac 版与各上游共用） */
 @Composable
-private fun GitHubCard() {
+private fun RepoCard(title: String, repo: String, url: String, icon: ImageVector) {
     Card(
         onClick = {
-            DesktopActions.openUrl("https://github.com/CYQawa/YunX")
+            DesktopActions.openUrl(url)
         },
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -563,7 +577,7 @@ private fun GitHubCard() {
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Outlined.Code,
+                        imageVector = icon,
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
                         tint = MaterialTheme.colorScheme.onPrimaryContainer
@@ -573,12 +587,12 @@ private fun GitHubCard() {
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "安卓版仓库",
+                    text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = "github.com/CYQawa/YunX",
+                    text = repo,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -593,115 +607,3 @@ private fun GitHubCard() {
     }
 }
 
-/** PC 版仓库入口卡片 */
-@Composable
-private fun DesktopRepoCard() {
-    Card(
-        onClick = {
-            DesktopActions.openUrl("https://github.com/tidain/YunX-Desktop")
-        },
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        )
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                modifier = Modifier.size(40.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.tertiaryContainer
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Outlined.DesktopWindows,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "PC 版仓库",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = "github.com/tidain/YunX-Desktop",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Icon(
-                imageVector = Icons.Outlined.OpenInNew,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.outline
-            )
-        }
-    }
-}
-
-/** QQ 交流群入口：点击复制群号（桌面端无 mqqapi scheme 保证，复制后在 QQ 中搜索加群） */
-@Composable
-private fun QQGroupCard() {
-    Card(
-        onClick = {
-            DesktopActions.copyToClipboard(QQ_GROUP)
-            SnackbarController.show("QQ 群号已复制：$QQ_GROUP")
-        },
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        )
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                modifier = Modifier.size(40.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Outlined.Forum,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "QQ 交流群",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = "群号：$QQ_GROUP（点击复制）",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Icon(
-                imageVector = Icons.Outlined.OpenInNew,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.outline
-            )
-        }
-    }
-}

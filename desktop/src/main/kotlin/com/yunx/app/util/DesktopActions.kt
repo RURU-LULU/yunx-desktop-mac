@@ -41,6 +41,8 @@ object DesktopActions {
     fun openFile(path: String): Boolean {
         val file = File(path)
         if (!file.exists()) return false
+        // [Linux 移植] xdg-open 比 AWT Desktop 更可靠（后者依赖 gnome-url-handler 注册）
+        if (Platform.isLinux || Platform.isMac) return Platform.openWithDefaultApp(file)
         return runCatching {
             java.awt.Desktop.getDesktop().open(file)
             true
@@ -60,6 +62,8 @@ object DesktopActions {
     fun revealFile(path: String): Boolean {
         val file = File(path)
         if (!file.exists()) return false
+        // [Linux 移植] FileManager1.ShowItems（Nautilus/Dolphin/Thunar 均实现），失败回退打开父目录
+        if (Platform.isLinux || Platform.isMac) return Platform.openInFileManager(file, select = true)
         if (WindowsTitleBar.isWindows) {
             // 返回 HINSTANCE：> 32 表示成功（<= 32 是错误码），失败再退回命令行方式
             val ret = runCatching {
@@ -76,10 +80,11 @@ object DesktopActions {
         }.getOrDefault(false)
     }
 
-    /** 在资源管理器中打开目录（不存在时先创建） */
+    /** 在文件管理器中打开目录（不存在时先创建） */
     fun openDirectory(path: String): Boolean {
         val dir = File(path)
         if (!dir.isDirectory && !dir.mkdirs()) return false
+        if (Platform.isLinux || Platform.isMac) return Platform.openInFileManager(dir, select = false)
         return runCatching {
             ProcessBuilder("explorer.exe", dir.absolutePath).start()
             true
@@ -116,6 +121,22 @@ object DesktopActions {
      * 拿不到启动器 exe（开发运行 `gradle run`）时返回 false，由调用方提示手动重启。
      */
     fun restartApp(): Boolean {
+        // [Linux 移植] jpackage 的 app-image 启动器是 ELF 可执行文件，直接 exec 即可；
+        // 不能用 Windows 的 cmd+ping 延迟法，Linux 上用 sh 睡 2 秒等本进程释放数据库句柄。
+        if (Platform.isLinux) {
+            val exe = launcherExePosix() ?: return false
+            return runCatching {
+                ProcessBuilder("sh", "-c", "sleep 2; exec \"${exe.absolutePath}\"")
+                    .directory(exe.parentFile)
+                    .start()
+                true
+            }.getOrDefault(false)
+        }
+        if (Platform.isMac) {
+            // [macOS 移植] 必须走 `open` 重开整个 .app，直接 exec 里面的可执行文件会丢掉应用身份（程序坞图标、菜单栏）
+            val bundle = Platform.macAppBundle() ?: return false
+            return Platform.execDetached("sh", "-c", "sleep 2; exec open -n \"\$1\"", "sh", bundle.absolutePath)
+        }
         val exe = launcherExe() ?: return false
         return runCatching {
             // 用 cmd 延迟启动：本进程马上就会退出，必须等它把文件句柄都放掉。
@@ -131,18 +152,54 @@ object DesktopActions {
     /**
      * 关闭计算机（「下载完成后关机」用）。
      *
-     * 走系统 shutdown 命令：普通用户本地关机不需要管理员权限（SeShutdownPrivilege），
-     * 调用方无需提权。非 Windows 直接返回 false（本功能目前仅在桌面端 Windows 提供）。
+     * Windows 走系统 shutdown 命令：普通用户本地关机不需要管理员权限（SeShutdownPrivilege），
+     * 调用方无需提权。
+     * [Linux 移植] 走 systemctl poweroff / logind；无 systemd 的桌面回退 `shutdown -h now`。
      *
      * @param seconds 关机前延迟秒数（0 = 立即关机）；调用方负责在倒计时期间决定是否取消
      * @return 是否成功发起
      */
     fun shutdownComputer(seconds: Int = 0): Boolean {
+        if (Platform.isLinux) {
+            val delay = seconds.coerceAtLeast(0)
+            return runCatching {
+                val cmd = if (delay > 0) {
+                    listOf("sh", "-c", "sleep $delay && systemctl poweroff --no-block 2>/dev/null || shutdown -h now")
+                } else if (Platform.commandExists("systemctl")) {
+                    listOf("systemctl", "poweroff", "--no-block")
+                } else {
+                    listOf("sh", "-c", "shutdown -h now")
+                }
+                ProcessBuilder(cmd).start()
+                true
+            }.getOrDefault(false)
+        }
+        if (Platform.isMac) {
+            // [macOS 移植] 普通用户没有 shutdown 权限，走 System Events（首次会弹「自动化」授权）
+            return Platform.execDetached(
+                "sh", "-c",
+                "sleep ${seconds.coerceAtLeast(0)}; exec osascript -e 'tell application \"System Events\" to shut down'"
+            )
+        }
         if (!WindowsTitleBar.isWindows) return false
         return runCatching {
             ProcessBuilder("shutdown", "/s", "/t", seconds.coerceAtLeast(0).toString()).start()
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * [Linux 移植] 找到可执行自身的启动器：优先 jpackage 注入的路径，
+     * 其次安装位置（/opt/yunx-desktop/bin/YunX-Desktop，由 PKGBUILD 决定）。
+     */
+    private fun launcherExePosix(): File? {
+        System.getProperty("jpackage.app-path")?.let { p ->
+            File(p).takeIf { it.isFile }?.let { return it }
+        }
+        return listOf(
+            "/opt/yunx-desktop/bin/YunX-Desktop",
+            "/usr/lib/yunx-desktop/bin/YunX-Desktop"
+        ).map(::File).firstOrNull { it.isFile }
     }
 
     /** 便携版/安装版的启动器 exe：优先 jpackage 注入的路径，否则取工作目录下的 YunX-Desktop.exe */
@@ -178,8 +235,13 @@ object DesktopActions {
         if (isMac) {
             val dialog = FileDialog(null as Frame?, "选择文件夹", FileDialog.LOAD)
             dialog.isMultipleMode = false
+            // [macOS 移植] 这是全局属性，用完必须还原，否则之后的「选择文件」也只能选到文件夹
             System.setProperty("apple.awt.fileDialogForDirectories", "true")
-            dialog.isVisible = true
+            try {
+                dialog.isVisible = true
+            } finally {
+                System.setProperty("apple.awt.fileDialogForDirectories", "false")
+            }
             val dir = dialog.directory
             val file = dialog.file
             dialog.dispose()

@@ -6,6 +6,22 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// ---- [Linux 移植] 宿主平台判定 ----
+// 原项目假定 Windows：JCEF 原生库写死 windows-amd64、托盘配色桥接层要求 C++ 编译器编译 dll、
+// jpackage 只产出 exe。这里统一在配置期判定宿主平台，后面各处据此分支。
+val hostOs: String = System.getProperty("os.name", "").lowercase()
+val hostArch: String = System.getProperty("os.arch", "").lowercase()
+val hostIsWindows = hostOs.contains("win")
+val hostIsLinux = hostOs.contains("linux")
+val hostIsMac = hostOs.contains("mac")
+val hostIsAarch64 = hostArch.contains("aarch64") || hostArch.contains("arm64")
+
+fun jcefNativesPlatform(): String = when {
+    hostIsWindows -> if (hostIsAarch64) "windows-arm64" else "windows-amd64"
+    hostIsLinux -> if (hostIsAarch64) "linux-arm64" else "linux-amd64"
+    else -> if (hostIsAarch64) "macosx-arm64" else "macosx-amd64"
+}
+
 dependencies {
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
@@ -28,7 +44,15 @@ dependencies {
     // Room -> 纯 JDBC SQLite
     // ★ 用裁剪后的本地 jar：官方包 13.6 MB，含六个平台的原生库，本项目只跑 Windows。
     //   只保留 org/sqlite/native/Windows（x86/x86_64/arm/arm64），其余代码与 META-INF 原样保留。
-    implementation(files("libs/sqlite-jdbc-3.47.1.0-win.jar"))
+    // [Linux 移植] ★ 上面那个裁剪包**只有 Windows 的 .so/.dll**：Linux 上直接用它会在打开数据库时抛
+    //   UnsatisfiedLinkError: NativeDB._open_utf8（jar 里找不到 native/Linux/x86_64/libsqlitejdbc.so）。
+    //   所以 Linux 改回 Maven 上的完整包（含全平台原生库），版本必须与裁剪包一致。
+    // [macOS 移植] 同理，Mac 也要用完整包（含 native/Mac/aarch64）。
+    if (!hostIsWindows) {
+        implementation("org.xerial:sqlite-jdbc:3.47.1.0")
+    } else {
+        implementation(files("libs/sqlite-jdbc-3.47.1.0-win.jar"))
+    }
     // Android 内置 org.json 的 JVM 等价物
     implementation("org.json:json:20240303")
     // 主题种子色（material-color-utilities 无公开仓库坐标；从 material 1.14.0 AAR 解包 classes.jar 本地引入）
@@ -37,10 +61,15 @@ dependencies {
     // JavaFX MediaView 播放器（M6）：JFXPanel 经 SwingPanel 嵌入 Compose。
     // 版本跟随 jvmToolchain(17)；发布目标只有 Windows，直接用 :win classifier（jar 内含原生库，
     // 首次运行由 JavaFX 自动解到用户目录缓存，jpackage 无需额外处理）
-    implementation("org.openjfx:javafx-base:17.0.13:win")
-    implementation("org.openjfx:javafx-graphics:17.0.13:win")
-    implementation("org.openjfx:javafx-media:17.0.13:win")
-    implementation("org.openjfx:javafx-swing:17.0.13:win")
+    // [macOS 移植] 按宿主平台选 classifier：装错平台的包，视频预览会找不到原生库
+    val javafxPlatform = when {
+        hostIsWindows -> "win"
+        hostIsMac -> if (hostIsAarch64) "mac-aarch64" else "mac"
+        else -> if (hostIsAarch64) "linux-aarch64" else "linux"
+    }
+    listOf("base", "graphics", "media", "swing").forEach { module ->
+        implementation("org.openjfx:javafx-$module:17.0.13:$javafxPlatform")
+    }
 
     // GFM Markdown 渲染（README / 更新说明）。注意：必须停留在 0.33.x ——
     // 0.34.0 起改用 Compose 1.8+ 的 BasicText 签名（含 TextAutoSize），与项目锁定的
@@ -71,7 +100,13 @@ dependencies {
     //   发布包不随带这个 120MB 的 jar，改由打包脚本用 JcefNativesPacker 重打成
     //   app\jcef-natives.tar.gz（裁剪语言包），首次使用时由 JcefNativesInstaller 解开。
     //   见 portable-package.ps1 [2c/5] 与 ui/jcef/JcefNativesInstaller.kt。
-    implementation("me.friwi:jcef-natives-windows-amd64:jcef-1770317+cef-132.3.1+g144febe+chromium-132.0.6834.83")
+    // [Linux 移植] 原生库按宿主平台选择。原版硬编码 windows-amd64，在 Linux 上会因缺少
+    // libcef.so 而在登录页初始化失败（jcefmaven 虽有运行时下载回退，但预置同平台包可离线可用）。
+    // 版本串必须与 jcefmaven 1.2.9/132.3.1 严格一致，否则 JCEF 会报 API 不匹配。
+    implementation(
+        "me.friwi:jcef-natives-${jcefNativesPlatform()}:" +
+            "jcef-1770317+cef-132.3.1+g144febe+chromium-132.0.6834.83"
+    )
 
     // tar.gz 读写：CEF 原生库发布包（打包期重打成 gzip，运行期自解包）
     // jcefmaven 已传递引入 commons-compress，这里显式声明版本以保证稳定
@@ -219,28 +254,38 @@ fun findMsvcVcvars(): File? {
     return null
 }
 
-val compileDarkMode by tasks.registering(Exec::class) {
-    val vcvars = findMsvcVcvars()
-    inputs.file(darkModeSrc)
-    outputs.file(darkModeOut)
-    doFirst {
-        nativeOutDir.mkdirs()
+// [Linux 移植] darkmode.dll 是 Windows uxtheme 的桥接层（托盘原生菜单配色），
+// 非 Windows 宿主没有对应实现 —— 注册成空任务，保持依赖图不变。
+val compileDarkMode: TaskProvider<out Task> = if (hostIsWindows) {
+    tasks.register<Exec>("compileDarkMode") {
+        val vcvars = findMsvcVcvars()
+        inputs.file(darkModeSrc)
+        outputs.file(darkModeOut)
+        doFirst {
+            nativeOutDir.mkdirs()
+        }
+        if (vcvars != null) {
+            commandLine(
+                "cmd", "/c",
+                "call \"${vcvars.absolutePath}\" >nul && " +
+                    "cl /nologo /utf-8 /LD \"${darkModeSrc.absolutePath}\" " +
+                    "/Fe:\"${darkModeOut.absolutePath}\" " +
+                    "/Fo:\"${nativeOutDir.absolutePath}\\\\\" " +
+                    "/link /NOENTRY kernel32.lib user32.lib"
+            )
+        } else {
+            // 回退 MinGW
+            commandLine(
+                "g++", "-shared", "-o", darkModeOut.absolutePath,
+                darkModeSrc.absolutePath, "-lkernel32", "-luser32"
+            )
+        }
     }
-    if (vcvars != null) {
-        commandLine(
-            "cmd", "/c",
-            "call \"${vcvars.absolutePath}\" >nul && " +
-                "cl /nologo /utf-8 /LD \"${darkModeSrc.absolutePath}\" " +
-                "/Fe:\"${darkModeOut.absolutePath}\" " +
-                "/Fo:\"${nativeOutDir.absolutePath}\\\\\" " +
-                "/link /NOENTRY kernel32.lib user32.lib"
-        )
-    } else {
-        // 回退 MinGW
-        commandLine(
-            "g++", "-shared", "-o", darkModeOut.absolutePath,
-            darkModeSrc.absolutePath, "-lkernel32", "-luser32"
-        )
+} else {
+    tasks.register("compileDarkMode") {
+        doLast {
+            logger.lifecycle("[YunX] 非 Windows 宿主：跳过 darkmode.dll（Linux 用 GTK/Compose 原生对话框，无需该桥接层）")
+        }
     }
 }
 
@@ -248,14 +293,15 @@ val compileDarkMode by tasks.registering(Exec::class) {
 tasks.withType<JavaExec> {
     dependsOn(compileDarkMode)
     val jvmBin = File(System.getProperty("java.home"), "bin").absolutePath
-    systemProperty("java.library.path", "${nativeOutDir.absolutePath};$jvmBin")
+    // [Linux 移植] 路径分隔符原为 Windows 的 ';'，Linux 下必须是 ':'，否则整串被当成一个路径
+    systemProperty("java.library.path", "${nativeOutDir.absolutePath}${File.pathSeparator}$jvmBin")
 }
 
 // 收集运行时依赖 jar 路径（供便携版 app-image 打包）
 tasks.register("printRuntimeClasspath") {
     doLast {
         val cp = configurations.runtimeClasspath.get().files
-            .joinToString(";") { it.absolutePath }
+            .joinToString(File.pathSeparator) { it.absolutePath }
         println("RUNTIME_CP=$cp")
     }
 }
@@ -277,8 +323,29 @@ tasks.register<Sync>("exportJcefNatives") {
 compose.desktop {
     application {
         mainClass = "com.yunx.app.MainKt"
+        if (hostIsMac) {
+            jvmArgs += listOf(
+                "-Xmx4g",
+                "-Dfile.encoding=UTF-8",
+                // 标题栏跟随系统深浅色
+                "-Dapple.awt.application.appearance=system",
+                "-Dapple.awt.application.name=YunX-Desktop",
+                // JCEF 在 macOS 上要访问 AWT 的原生窗口句柄，JDK 17 默认封装，必须放行
+                "--add-opens=java.desktop/sun.awt=ALL-UNNAMED",
+                "--add-opens=java.desktop/sun.lwawt=ALL-UNNAMED",
+                "--add-opens=java.desktop/sun.lwawt.macosx=ALL-UNNAMED"
+            )
+        }
         nativeDistributions {
-            targetFormats(TargetFormat.Exe)
+            // [Linux 移植] 原版写死 TargetFormat.Exe：在 Linux 上跑 packageDistributionForCurrentOS
+            // 会直接报 "target format Exe is not supported on linux"。按宿主平台选。
+            targetFormats(
+                *when {
+                    hostIsWindows -> listOf(TargetFormat.Exe)
+                    hostIsLinux -> listOf(TargetFormat.Deb)
+                    else -> listOf(TargetFormat.Dmg)
+                }.toTypedArray()
+            )
             // sqlite-jdbc 通过反射加载 java.sql.Driver，jlink 自动检测不到，必须显式声明；
             // jdk.httpserver 是视频预览的本地回环代理（com.sun.net.httpserver），
             // jdk.unsupported.desktop 是 JavaFX 与 Swing 互操作（JFXPanel 里的 jdk.swing.interop）——
@@ -287,15 +354,38 @@ compose.desktop {
             // 缺了它启动即 ClassNotFoundException、闪屏后无主窗口（见 #162）
             modules("java.sql", "java.naming", "jdk.httpserver", "jdk.unsupported.desktop", "jdk.accessibility")
             // 每用户安装（%LOCALAPPDATA%\Programs），无需管理员权限
-            windows {
-                perUserInstall = true
+            if (hostIsWindows) {
+                windows {
+                    perUserInstall = true
+                }
+            }
+            if (hostIsLinux) {
+                linux {
+                    packageName = "yunx-desktop"
+                    // .deb 元数据（本项目最终以 pacman 分发，这两项只为 packageDeb 能跑通）
+                    debMaintainer = "jay <jay@localhost>"
+                    appCategory = "Network"
+                    menuGroup = "Network"
+                }
+            }
+            if (hostIsMac) {
+                macOS {
+                    bundleID = "com.yunx.desktop.macport"
+                    iconFile.set(project.file("macos/YunX-Desktop.icns"))
+                    infoPlist {
+                        extraKeysRawXml = """
+    <key>NSAppleEventsUsageDescription</key>
+    <string>用于「下载完成后关机」功能。</string>
+"""
+                    }
+                }
             }
             packageName = "YunX-Desktop"
             packageVersion = appVersion
             // 注意：jpackage 参数文件解析不支持非 ASCII 描述（本机报 "Input length = 1"），描述保持纯英文
             description = "YunX-Desktop - netdisk share-link parser and high-speed downloader (desktop port of YunX for Android)"
             vendor = "YunX-Desktop"
-            copyright = "Copyright (C) 2026 tidain"
+            copyright = if (hostIsMac) "Copyright (C) 2026 tidain, CYQawa, FairyJJ. macOS port (C) 2026 Yike" else "Copyright (C) 2026 tidain"
         }
     }
 }

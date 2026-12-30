@@ -3,12 +3,19 @@ package com.yunx.app.util
 import com.sun.jna.Native
 import com.sun.jna.win32.StdCallLibrary
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 下载期间阻止系统睡眠（Windows）：
- * kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)。
- * 该状态是线程本地属性，所有调用固定投递到同一线程执行，引用计数归零时解除。
+ * 下载期间阻止系统睡眠。
+ *
+ * - **Windows**：kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)。
+ *   该状态是线程本地属性，所有调用固定投递到同一线程执行，引用计数归零时解除。
+ * - **Linux**（[Linux 移植]）：起一个 `systemd-inhibit --what=idle:sleep --mode=block sleep infinity`
+ *   子进程，进程存活期间系统不进入 idle 睡眠；release 时销毁该进程即解除。
+ *   systemd-inhibit 不可用（非 systemd 发行版 / 容器）时静默降级为 no-op。
+ * - **macOS**（[macOS 移植]）：同样是子进程方案，用系统自带的 `caffeinate -i -w <本进程 pid>`；
+ *   `-w` 保证本进程异常退出后它也会自行结束，不会让电脑一直不休眠。
  */
 object WindowsKeepAwake {
     private interface Kernel32 : StdCallLibrary {
@@ -26,10 +33,18 @@ object WindowsKeepAwake {
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "yunx-keep-awake") }
     private val refs = AtomicInteger(0)
 
+    /** Linux：持有 inhibit 的子进程（null 表示未持锁或平台不支持） */
+    @Volatile
+    private var linuxInhibitor: Process? = null
+
     fun acquire() {
         if (refs.getAndIncrement() == 0) {
-            executor.execute {
-                runCatching { Kernel32.INSTANCE.SetThreadExecutionState(ES_CONTINUOUS or ES_SYSTEM_REQUIRED) }
+            if (Platform.isLinux || Platform.isMac) {
+                startLinuxInhibitor()
+            } else {
+                executor.execute {
+                    runCatching { Kernel32.INSTANCE.SetThreadExecutionState(ES_CONTINUOUS or ES_SYSTEM_REQUIRED) }
+                }
             }
         }
     }
@@ -37,9 +52,46 @@ object WindowsKeepAwake {
     fun release() {
         if (refs.decrementAndGet() <= 0) {
             refs.set(0)
-            executor.execute {
-                runCatching { Kernel32.INSTANCE.SetThreadExecutionState(ES_CONTINUOUS) }
+            if (Platform.isLinux || Platform.isMac) {
+                stopLinuxInhibitor()
+            } else {
+                executor.execute {
+                    runCatching { Kernel32.INSTANCE.SetThreadExecutionState(ES_CONTINUOUS) }
+                }
             }
+        }
+    }
+
+    private fun startLinuxInhibitor() {
+        if (linuxInhibitor?.isAlive == true) return
+        linuxInhibitor = runCatching {
+            val cmd = if (Platform.isMac) {
+                listOf("/usr/bin/caffeinate", "-i", "-w", ProcessHandle.current().pid().toString())
+            } else {
+                listOf(
+                    "systemd-inhibit",
+                    "--what=idle:sleep",
+                    "--who=云析 YunX-Desktop",
+                    "--why=正在下载文件，请勿休眠",
+                    "--mode=block",
+                    "sleep", "infinity"
+                )
+            }
+            ProcessBuilder(cmd)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+        }.onFailure {
+            Log.w("YunX-KeepAwake", "防休眠子进程启动失败，放弃防休眠: ${it.message}")
+        }.getOrNull()
+    }
+
+    private fun stopLinuxInhibitor() {
+        val p = linuxInhibitor ?: return
+        linuxInhibitor = null
+        runCatching { p.destroy() }
+        runCatching {
+            if (!p.waitFor(2, TimeUnit.SECONDS)) p.destroyForcibly()
         }
     }
 }

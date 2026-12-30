@@ -169,6 +169,17 @@ fun ThemeScreen(
     fun openPositionPicker(scale: Float) {
         if (picking) return
         val mainWindow = com.yunx.app.ui.components.PreviewFullscreen.window
+        if (!com.yunx.app.util.Platform.isWindows) {
+            // [macOS 移植] 拖框选位用的是 Windows 遮罩程序；这里改为「把窗口现在的位置设为启动位置」
+            mainWindow?.let { w ->
+                val saved = "${w.x},${w.y}"
+                SettingsRepository().windowCustomPosition = saved
+                SettingsRepository().windowStartupPosition = SettingsRepository.WINDOW_POS_CUSTOM
+                startupPosition = SettingsRepository.WINDOW_POS_CUSTOM
+                customPosition = saved
+            }
+            return
+        }
         val boxWidth = mainWindow?.width?.takeIf { it > 0 } ?: 1100
         val boxHeight = mainWindow?.height?.takeIf { it > 0 } ?: 760
         val initial = parseScreenPair(SettingsRepository().windowCustomPosition)

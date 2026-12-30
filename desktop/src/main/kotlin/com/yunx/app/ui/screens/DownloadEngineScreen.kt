@@ -391,7 +391,7 @@ fun DownloadEngineScreen(
                             kernelVersion?.let { append(" · 核心版本 $it") }
                         }
                     } else {
-                        "未导入（需要官方 windows 版内核）"
+                        "未导入（点下方按钮从官方下载）"
                     }
                 )
                 Spacer(Modifier.height(6.dp))
@@ -573,13 +573,21 @@ fun DownloadEngineScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "影响解析页的在线预览与哔哩哔哩等分轨视频的合轨。FFplay 由 FFmpeg 精简版提供，" +
-                            "不随安装包发布，需要在这里下载；本机已装 FFmpeg（PATH / 常见目录）时会自动命中。",
+                        text = if (com.yunx.app.util.Platform.isMac) {
+                            "Mac 版在线预览固定使用内置播放器。合轨可选用你自己安装的 FFmpeg" +
+                                "（例如用 Homebrew 安装），没装时用内置合轨，不影响下载。"
+                        } else {
+                            "影响解析页的在线预览与哔哩哔哩等分轨视频的合轨。FFplay 由 FFmpeg 精简版提供，" +
+                                "不随安装包发布，需要在这里下载；本机已装 FFmpeg（PATH / 常见目录）时会自动命中。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(12.dp))
 
+                    if (com.yunx.app.util.Platform.isMac) {
+                        KeyValueRow("FFmpeg（合轨）", FfplayManager.locateFfmpeg()?.absolutePath ?: "未安装，使用内置合轨")
+                    } else {
                     listOf(
                         SettingsRepository.PREVIEW_AUTO to "自动（推荐）：有 FFplay 就用，否则回退内置",
                         SettingsRepository.PREVIEW_FFPLAY to "FFplay：边下边播、拖动无需整段重下",
@@ -660,6 +668,7 @@ fun DownloadEngineScreen(
                             }
                         }
                     }
+                    } // [macOS 移植] if (isMac) … else 结束
                 }
             }
 

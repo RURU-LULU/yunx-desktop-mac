@@ -804,7 +804,10 @@ private fun prepareSource(media: VideoMedia): PreviewSource? {
  * - 选了「FFplay」→ 一律 true（本机没有 ffplay 时由 [FfplayPlayer] 展示下载引导，不偷偷回退）；
  * - 默认「自动」→ 检测到 ffplay 才走 ffplay，否则回退内置 JavaFX。
  */
-private fun resolveUseFfplay(): Boolean = when (
+private fun resolveUseFfplay(): Boolean = if (com.yunx.app.util.Platform.isMac) {
+    // [macOS 移植] ffplay 的窗口嵌入依赖 Win32，Mac 上统一用内置播放器
+    false
+} else when (
     SettingsRepository().previewEngine
 ) {
     SettingsRepository.PREVIEW_JAVA_FX -> false

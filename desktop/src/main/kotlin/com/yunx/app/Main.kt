@@ -24,7 +24,6 @@ import com.yunx.app.util.DesktopActions
 import com.yunx.app.util.RenderApiChooser
 import com.yunx.app.util.SingleInstance
 import com.yunx.app.util.TrayManager
-import com.yunx.app.util.Win32PopupMenu
 import com.yunx.app.util.WindowFx
 import androidx.compose.ui.graphics.toComposeImageBitmap
 
@@ -141,7 +140,10 @@ fun main(args: Array<String>) {
     // macOS 受 AppKit 主线程约束，保持阻塞式初始化。
     val isMac = System.getProperty("os.name", "").lowercase().contains("mac")
     if (isMac) {
+        // 首次运行要先解包内嵌浏览器，这段时间主窗口还没出来，给个提示免得以为没启动
+        val firstRunHint = if (JcefHolder.needsFirstRunExtraction()) showFirstRunHint() else null
         JcefHolder.initBlocking()
+        firstRunHint?.let { hint -> java.awt.EventQueue.invokeLater { hint.dispose() } }
     }
 
     // 进程退出前：先把 WAL 落回主库（否则数据只留在 -wal 里，异常退出后可能整库丢失），
@@ -156,8 +158,22 @@ fun main(args: Array<String>) {
             // ★ CEF 的约定：所有 browser 关闭之后才能 CefShutdown。过去直接 dispose CefApp，
             //   等于在隐藏浏览器还活着时强关，GPU / renderer 子进程会被硬杀 ——
             //   Windows 上就表现为「退出瞬间闪两个崩溃报告框」
-            runCatching { HeadlessWebView.closeQuietly() }
-            JcefHolder.disposeQuietly()
+            if (isMac) {
+                // [macOS 移植] CEF 收尾要切到 AppKit 主线程，退出阶段主线程可能已不再处理消息；
+                // 限时等待，超时就直接结束进程（数据库此时已落盘），避免应用「退不掉」。
+                val worker = Thread({
+                    runCatching { HeadlessWebView.closeQuietly() }
+                    JcefHolder.disposeQuietly()
+                }, "yunx-cef-dispose").apply { isDaemon = true; start() }
+                worker.join(4000)
+                if (worker.isAlive) {
+                    JcefHolder.clearRunningMarker()
+                    Runtime.getRuntime().halt(0)
+                }
+            } else {
+                runCatching { HeadlessWebView.closeQuietly() }
+                JcefHolder.disposeQuietly()
+            }
         }
     )
 
@@ -172,6 +188,9 @@ fun main(args: Array<String>) {
         var mainWindow: java.awt.Frame? = null
         // 关闭请求信号：点击窗口 X 时置 true，由 MainScreen 决定退出 / 托盘 / 询问
         var closeRequested by remember { mutableStateOf(false) }
+        // [Linux 移植] 托盘是否真的装上（GNOME 无 AppIndicator 扩展时为 false）。
+        // 为 false 时「最小化到托盘」必须退化为最小化到任务栏，否则窗口隐藏后没有入口叫回来。
+        var trayInstalled by remember { mutableStateOf(false) }
         // 抑制关闭请求：程序化隐藏窗口（最小化到托盘）时为 true，避免 onCloseRequest 重跑导致弹窗闪烁
         var suppressCloseRequest by remember { mutableStateOf(false) }
         // 启动器闪屏模式（launcher 注入 YUNXPC_SPLASH=1）：窗口可见性由 Compose 控制，
@@ -279,21 +298,27 @@ fun main(args: Array<String>) {
                     (window as? java.awt.Frame)?.let { WindowFx.scheduleFadeIn(it) }
                 }
             }
-            // 系统托盘：JNA 调 Win32 TrackPopupMenu（原生菜单，中文正常，暗色跟随系统）
+            // 系统托盘：Windows 用 JNA 原生菜单，Linux 用 AWT PopupMenu（由组件内部按平台分派）
             androidx.compose.runtime.LaunchedEffect(Unit) {
+                val menu = listOf(
+                    "显示主窗口" to 1,
+                    "-" to 0,
+                    "退出" to 2
+                )
+                if (isMac) {
+                    // [macOS 移植] 窗口被隐藏后，点程序坞图标应当把它叫回来（Mac 用户的习惯操作）
+                    runCatching {
+                        java.awt.Desktop.getDesktop().addAppEventListener(
+                            java.awt.desktop.AppReopenedListener { showMainWindowFromTray(mainWindow) }
+                        )
+                    }
+                }
                 TrayManager.loadTrayIcon()?.let { icon ->
-                    TrayManager.install(
+                    trayInstalled = TrayManager.install(
                         image = icon,
-                        onLeftClick = { DesktopActions.bringWindowToFront(mainWindow) },
-                        onRightClick = { x, y ->
-                            val cmd = Win32PopupMenu.show(
-                                items = listOf(
-                                    "显示主窗口" to 1,
-                                    "-" to 0,
-                                    "退出" to 2
-                                ),
-                                x = x, y = y
-                            )
+                        onLeftClick = { showMainWindowFromTray(mainWindow) },
+                        menuItems = menu,
+                        onMenuCommand = { cmd ->
                             when (cmd) {
                                 1 -> DesktopActions.bringWindowToFront(mainWindow)
                                 2 -> {
@@ -318,15 +343,23 @@ fun main(args: Array<String>) {
                         else exitApplication()
                     },
                     onMinimizeToTray = {
-                        // 记录当前窗口位置，再隐藏（下次启动「上次关闭位置」可还原）
-                        saveWindowPosition(mainWindow)
-                        // 隐藏窗口前先抑制关闭请求，避免 Compose 把 hide 当作 close 重跑逻辑
-                        suppressCloseRequest = true
-                        mainWindow?.isVisible = false
-                        // 延迟解除抑制（确保 hide 事件已消费完毕）
-                        scope.launch {
-                            kotlinx.coroutines.delay(50)
-                            suppressCloseRequest = false
+                        // [Linux 移植] 没有托盘宿主时不能隐藏窗口：改为普通最小化（任务栏可恢复）
+                        if (!trayInstalled) {
+                            mainWindow?.let { w ->
+                                w.extendedState = w.extendedState or java.awt.Frame.ICONIFIED
+                            }
+                            TrayManager.showNotification("云析", "已最小化到任务栏，下载仍在后台继续")
+                        } else {
+                            // 记录当前窗口位置，再隐藏（下次启动「上次关闭位置」可还原）
+                            saveWindowPosition(mainWindow)
+                            // 隐藏窗口前先抑制关闭请求，避免 Compose 把 hide 当作 close 重跑逻辑
+                            suppressCloseRequest = true
+                            mainWindow?.isVisible = false
+                            // 延迟解除抑制（确保 hide 事件已消费完毕）
+                            scope.launch {
+                                kotlinx.coroutines.delay(50)
+                                suppressCloseRequest = false
+                            }
                         }
                     }
                 )
@@ -379,6 +412,41 @@ private fun windowExceptionFactory(
         }
     }
 }.getOrNull()
+
+/** [macOS 移植] 首次运行的等待提示（此时 Compose 还没启动，用最简单的 Swing 小窗） */
+private fun showFirstRunHint(): java.awt.Window? = runCatching {
+    var hint: java.awt.Window? = null
+    java.awt.EventQueue.invokeAndWait {
+        hint = javax.swing.JWindow().apply {
+            val label = javax.swing.JLabel("云析首次启动，正在准备内嵌浏览器，请稍候…")
+            label.border = javax.swing.BorderFactory.createEmptyBorder(24, 32, 24, 32)
+            contentPane.add(label)
+            pack()
+            setLocationRelativeTo(null)
+            isVisible = true
+        }
+    }
+    hint
+}.getOrNull()
+
+/**
+ * 从系统托盘恢复主窗口：显示并切到前台。
+ * Windows 下 toFront() 单独调用不可靠，需配合 isAlwaysOnTop 瞬时切换。
+ * [Linux 移植] 部分 Wayland 合成器不支持 isAlwaysOnTop 的有效期语义，但调用无害。
+ */
+private fun showMainWindowFromTray(window: java.awt.Frame?) {
+    val w = window ?: return
+    w.isVisible = true
+    // 从最小化状态恢复（最小化到任务栏时 extendedState 含 ICONIFIED 位）
+    if (w.extendedState and java.awt.Frame.ICONIFIED != 0) {
+        w.extendedState = java.awt.Frame.NORMAL
+    }
+    val wasOnTop = w.isAlwaysOnTop
+    w.isAlwaysOnTop = true
+    w.toFront()
+    w.requestFocus()
+    w.isAlwaysOnTop = wasOnTop
+}
 
 /**
  * 从 classpath 读取 icon.png 构建窗口图标（标题栏 / 任务栏）；

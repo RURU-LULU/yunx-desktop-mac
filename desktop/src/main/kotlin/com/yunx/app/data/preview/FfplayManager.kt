@@ -168,13 +168,12 @@ object FfplayManager {
 
     /**
      * 定位可用的 ffmpeg（结果带缓存），供 DASH 合轨使用。顺序同 [locate]。
-     * 非 Windows 返回 null（当前合轨兜底为纯 Java 实现，不受平台限制）。
+     * [macOS 移植] 非 Windows 只使用用户自己装的 ffmpeg（如 Homebrew）；没有时由纯 Java 合轨兜底。
      */
     @Synchronized
     fun locateFfmpeg(forceRefresh: Boolean = false): File? {
-        if (!isWindows()) return null
         if (!forceRefresh && checkedFfmpeg) return cachedFfmpeg
-        val found = detectExe(FFMPEG_EXE, privateFfmpeg)
+        val found = if (isWindows()) detectExe(FFMPEG_EXE, privateFfmpeg) else detectPosixFfmpeg()
         cachedFfmpeg = found
         checkedFfmpeg = true
         return found
@@ -217,6 +216,12 @@ object FfplayManager {
         }
         return null
     }
+
+    /** 从访达启动的应用拿不到终端里的 PATH，所以要额外查 Homebrew / MacPorts 的固定目录 */
+    private fun detectPosixFfmpeg(): File? = pathSearch("ffmpeg")
+        ?: listOf("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/local/bin/ffmpeg", "/usr/bin/ffmpeg")
+            .map(::File)
+            .firstOrNull { it.isFile }
 
     private fun pathSearch(name: String): File? {
         val path = System.getenv("PATH") ?: return null
